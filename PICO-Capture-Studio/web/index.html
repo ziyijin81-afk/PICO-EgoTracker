@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PICO 数采工作台 · Cross-Platform Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">PICO</span>
+        <div>
+          <div class="brand-title">数采工作台 <span class="ver-tag">v2.0 跨平台</span></div>
+          <div class="brand-sub" id="sysSub">USB · QC · 3D 骨架 · 一键时间对齐</div>
+        </div>
+      </div>
+
+      <nav class="tabs" aria-label="主导航">
+        <button class="tab-btn active" data-tab="capture">实时采集</button>
+        <button class="tab-btn" data-tab="review">数据复查与回放</button>
+        <button class="tab-btn" data-tab="align">一键时间对齐</button>
+      </nav>
+
+      <div class="top-actions">
+        <div class="conn-pill" id="connPill">● 未连接设备</div>
+        <button id="demoBtn" class="btn btn-outline" title="无头显离线预览/教学">模拟预览</button>
+        <button id="settingsBtn" class="btn btn-ghost">任务与设置</button>
+      </div>
+    </header>
+
+    <!-- TAB 1: CAPTURE -->
+    <main id="tab-capture" class="tab-panel active">
+      <!-- Step 1 & Step 2 Guided Workflow Cards -->
+      <section class="steps-top-grid">
+        <section class="card step-card active" id="step1">
+          <div class="step-card-head">
+            <span class="step-num">1</span>
+            <span class="step-title">第一步 · 连接头显</span>
+            <span class="step-sub">USB 调试 · 自动防息屏</span>
+          </div>
+          <div class="step-card-body">
+            <div class="step-row">
+              <select id="deviceSelect" class="ctrl-select" title="选择 PICO 设备"></select>
+              <button id="refreshDevicesBtn" class="btn btn-ghost" title="刷新 ADB 设备">刷新</button>
+              <button id="connectBtn" class="btn btn-primary">连接 PICO</button>
+            </div>
+            <div class="step-row step-row-sub">
+              <button id="installApkBtn" class="btn btn-outline" title="给新头显安装采集 App">一键装 APK</button>
+              <button id="wakeBtn" class="btn btn-outline" title="通过 ADB 唤醒头显并开启 USB 防息屏">唤醒防息屏</button>
+              <button id="restartAppBtn" class="btn btn-outline" title="强停并重开 PICO 采集 App（解决黑屏或相机卡死）">重启 App</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card step-card" id="step2">
+          <div class="step-card-head">
+            <span class="step-num">2</span>
+            <span class="step-title">第二步 · 腕带空间标定 (30s)</span>
+            <div class="spacer"></div>
+            <span class="calib-status" id="calibStatusText">等待设备</span>
+          </div>
+          <div class="step-card-body">
+            <div class="step-row">
+              <button id="calibBtn" class="btn btn-primary">开始 30s 腕带标定</button>
+            </div>
+            <div class="step-hint">新戴腕带必做：双手分开放视野，缓慢转动前臂 30 秒，直到上方显示「已锁定」。</div>
+          </div>
+        </section>
+      </section>
+
+      <!-- Step 3: Batch Capture Control Bar -->
+      <section class="card step-card control-bar" id="step3">
+        <div class="step-card-head">
+          <span class="step-num">3</span>
+          <span class="step-title">第三步 · 批次采集与实时质检</span>
+          <div class="state-pill" id="statePill">等待连接</div>
+          <div class="timer-display" id="timerDisplay">00:00</div>
+          <div class="frame-counts" id="frameCounts">视频 0 帧 · 位姿 0 帧</div>
+          <div class="spacer"></div>
+          <div class="step4-shortcut" id="step4">
+            <button id="goAlignBtn" class="btn btn-outline" type="button"><span class="step-num">4</span> 去一键时间对齐 →</button>
+          </div>
+          <button id="openFolderBtn" class="btn btn-ghost">打开数据目录</button>
+        </div>
+
+        <div class="rec-params">
+          <label class="field-inline">
+            <span>批次</span>
+            <select id="captureBatchSelect" class="ctrl-select"></select>
+          </label>
+          <button id="newTaskBtn" class="btn btn-outline" type="button" title="快速创建新采集任务或导入模板">+ 新建任务</button>
+          <label class="field-inline">
+            <span>组别</span>
+            <select id="captureGroupSelect" class="ctrl-select"></select>
+          </label>
+          <span class="progress-badge" id="groupProgressBadge">已保存 0/25 · 下条 L001</span>
+          <label class="field-inline">
+            <span>准备</span>
+            <select id="prepSelect" class="ctrl-select small">
+              <option value="0">0 秒</option>
+              <option value="5">5 秒</option>
+              <option value="10" selected>10 秒</option>
+              <option value="15">15 秒</option>
+            </select>
+          </label>
+          <label class="field-inline">
+            <span>时长</span>
+            <select id="durSelect" class="ctrl-select small">
+              <option value="0">手动</option>
+              <option value="5">5 秒</option>
+              <option value="10" selected>10 秒</option>
+              <option value="15">15 秒</option>
+              <option value="20">20 秒</option>
+              <option value="30">30 秒</option>
+              <option value="60">60 秒</option>
+            </select>
+          </label>
+          <label class="field-inline">
+            <span>本条备注</span>
+            <input id="takeNoteInput" class="ctrl-input note-input" type="text" placeholder="可选：特殊工况备注" />
+          </label>
+        </div>
+
+        <div class="rec-buttons">
+          <button id="startRecBtn" class="btn btn-emerald btn-lg">开始录制</button>
+          <button id="stopRecBtn" class="btn btn-danger btn-lg" disabled>停止并导出</button>
+          <button id="retryBtn" class="btn btn-amber" title="快捷键 R">本条重录 (R)</button>
+          <button id="pauseLoopBtn" class="btn btn-outline" title="快捷键 空格">暂停循环 (空格)</button>
+          <div class="spacer"></div>
+          <label class="chk"><input type="checkbox" id="autoLoopChk" checked /> 批量自动下一条</label>
+          <label class="chk"><input type="checkbox" id="autoExportChk" checked /> 录完自动导出与质检</label>
+          <label class="chk"><input type="checkbox" id="voiceChk" checked /> 中文语音播报</label>
+        </div>
+      </section>
+
+      <!-- Main Split Viewport -->
+      <section class="split-viewport">
+        <!-- Left: RGB Preview -->
+        <div class="card viewport-card">
+          <div class="card-head">
+            <span class="card-title">第一视角 RGB 预览</span>
+            <div class="hud-chips">
+              <span class="chip" id="rgbFpsChip">RGB -- fps</span>
+              <span class="chip" id="eefChip">CAM EEF --</span>
+              <span class="chip" id="hudHealthChip">APK --</span>
+              <span class="chip muted-chip" id="camNameChip">等待画面</span>
+            </div>
+          </div>
+          <div class="rgb-stage">
+            <img id="rgbPreview" alt="第一视角 RGB 预览" />
+            <div class="rgb-placeholder" id="rgbPlaceholder">请在上方「第一步 · 连接头显」点击「连接 PICO」，或点右上角「模拟预览」体验界面</div>
+            <div class="countdown-overlay hidden" id="countdownOverlay">
+              <div class="cd-num" id="cdNum">10</div>
+              <div class="cd-desc" id="cdDesc">准备拿好物体，听到“开始录制”后再动作</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Interactive 3D Skeleton -->
+        <div class="card viewport-card">
+          <div class="card-head">
+            <span class="card-title">交互式 3D 双手与 Tracker 轨迹</span>
+            <div class="scene-controls">
+              <div class="seg-group" id="streamSeg">
+                <button class="seg-btn" data-mode="0">PICO 原始</button>
+                <button class="seg-btn" data-mode="1">融合输出</button>
+                <button class="seg-btn active" data-mode="2">叠加对比</button>
+              </div>
+              <button id="resetCamBtn" class="btn btn-ghost">重置视角</button>
+            </div>
+          </div>
+          <div class="canvas-stage">
+            <canvas id="handsCanvas"></canvas>
+            <div class="canvas-legend">
+              <span><i class="dot dot-orange"></i>橙色 PICO 原始</span>
+              <span><i class="dot dot-cyan"></i>青色融合输出</span>
+              <span><i class="dot dot-pink"></i>粉色 Tracker</span>
+              <span class="legend-tip">左键拖动旋转 · 滚轮缩放 · 网格 5 cm</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Telemetry & QC Strip -->
+      <section class="telemetry-grid">
+        <div class="card tele-card">
+          <div class="tele-label">左手状态</div>
+          <div class="tele-val mono" id="leftHandInfo">等待设备数据…</div>
+        </div>
+        <div class="card tele-card">
+          <div class="tele-label">右手状态</div>
+          <div class="tele-val mono" id="rightHandInfo">等待设备数据…</div>
+        </div>
+        <div class="card tele-card">
+          <div class="tele-label">Tracker & 设备信息</div>
+          <div class="tele-val mono" id="trackerInfo">等待设备连接…</div>
+        </div>
+        <div class="card tele-card qc-card" id="lastQcCard">
+          <div class="tele-label">最近一条导出质检</div>
+          <div class="tele-val" id="lastQcInfo">尚未执行导出；录完后将自动检查掉帧、完整 26 关节覆盖率与 Tracker 融合。</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- TAB 2: REVIEW & PLAYBACK -->
+    <main id="tab-review" class="tab-panel">
+      <section class="card review-toolbar">
+        <label class="field-inline">
+          <span>选择批次</span>
+          <select id="reviewBatchSelect" class="ctrl-select"></select>
+        </label>
+        <button id="refreshReviewBtn" class="btn btn-outline">刷新列表</button>
+        <div class="filter-pills">
+          <button class="seg-btn active" data-filter="all">全部</button>
+          <button class="seg-btn" data-filter="ok">正常通过</button>
+          <button class="seg-btn" data-filter="warn">掉帧预警</button>
+          <button class="seg-btn" data-filter="rejected">待复核</button>
+        </div>
+        <input id="reviewSearch" class="ctrl-input" type="search" placeholder="搜索编号/组别 (如 L012 / R011)…" />
+        <div class="spacer"></div>
+        <button id="openReviewFolderBtn" class="btn btn-ghost">打开批次目录</button>
+      </section>
+
+      <section class="kpi-row">
+        <div class="card kpi-card"><div class="kpi-title">有效收录条数</div><div class="kpi-num" id="kpiValid">0</div></div>
+        <div class="card kpi-card"><div class="kpi-title">无掉帧正常</div><div class="kpi-num emerald" id="kpiOk">0</div></div>
+        <div class="card kpi-card"><div class="kpi-title">掉帧预警条</div><div class="kpi-num amber" id="kpiWarn">0</div></div>
+        <div class="card kpi-card"><div class="kpi-title">待复核 / 废条</div><div class="kpi-num muted" id="kpiRej">0</div></div>
+      </section>
+
+      <section class="review-split">
+        <div class="card table-card">
+          <div class="table-wrap">
+            <table class="ep-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>组别</th>
+                  <th>手别</th>
+                  <th>编号</th>
+                  <th>实际帧率</th>
+                  <th>最大帧间隔</th>
+                  <th>抖动</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody id="reviewTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card player-card">
+          <div class="card-head">
+            <span class="card-title" id="playerTitle">选择左侧一条序列进行回放检查</span>
+            <button id="markRejectBtn" class="btn btn-danger" disabled>标废移入待复核</button>
+          </div>
+          <video id="reviewVideo" class="video-player" controls playsinline></video>
+          <div class="ep-detail-grid" id="epDetailGrid">
+            <div class="detail-hint">点击左侧表格中的任意一条，可播放 `internal.mp4` 并查看相机帧率、最大帧间隔、同步表状态。</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- TAB 3: ALIGNMENT -->
+    <main id="tab-align" class="tab-panel">
+      <section class="card align-hero">
+        <div>
+          <h2>一键时间对齐（零单条过拟合 · 非破坏输出）</h2>
+          <p class="align-desc">
+            保持原始录制目录只读不动，自动输出 <code>&lt;批次名&gt;_时间对齐修复版</code>：
+            使用硬件 <code>camera_capture_time_raw</code> 去抖并扣除固定管线延时（50fps 扣 73.30 ms / 60fps 扣 62.25 ms）锚定物理曝光时刻 <code>t_exp</code>；
+            自动按当前批次全部有效数据的干净段（剔除最差 20% 遮挡帧）XY 有向速度中位数统一前移 PICO 26 关节并刚体重融合至实时 Tracker 手腕，生成 1:1 对齐的 <code>aligned_video_sync.csv</code>。
+          </p>
+        </div>
+        <div class="align-controls">
+          <label class="field-inline">
+            <span>待对齐原始批次</span>
+            <select id="alignBatchSelect" class="ctrl-select"></select>
+          </label>
+          <button id="runAlignBtn" class="btn btn-emerald btn-lg">开始一键时间对齐</button>
+        </div>
+      </section>
+
+      <section class="card align-status-card">
+        <div class="prog-head">
+          <span id="alignStatusMsg">准备就绪。选择批次后点击「开始一键时间对齐」。</span>
+          <span id="alignProgText" class="mono">0 / 0</span>
+        </div>
+        <div class="prog-track"><div class="prog-fill" id="alignProgFill" style="width: 0%"></div></div>
+        <div id="alignSummaryArea" class="align-summary-area"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings & Task Presets Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-head">
+        <span class="card-title">任务模板与系统设置</span>
+        <button id="closeSettingsBtn" class="btn btn-ghost">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="template-toolbar">
+          <button id="newBlankTaskBtn" class="btn btn-outline" type="button">+ 新建空白任务</button>
+          <button id="exportTplBtn" class="btn btn-outline" type="button">导出模板 (.json)</button>
+          <button id="importTplBtn" class="btn btn-outline" type="button">导入模板 (.json)</button>
+          <input id="importTplFile" type="file" accept=".json,application/json" class="hidden" />
+          <div class="spacer"></div>
+          <button id="deletePresetBtn" class="btn btn-danger" type="button">删除当前任务模板</button>
+        </div>
+        <div class="form-row">
+          <label>数据保存根目录<input id="setOutRoot" class="ctrl-input" type="text" /></label>
+          <label>采集人员姓名（写入 metadata）<input id="setOperator" class="ctrl-input" type="text" placeholder="例如：zhangsan" /></label>
+        </div>
+        <hr class="sep" />
+        <div class="form-row">
+          <label>当前/新建任务批次名称<input id="setBatchName" class="ctrl-input" type="text" placeholder="例如：叠毛巾_50条_20261215" /></label>
+          <label>Task ID 前缀<input id="setTaskPrefix" class="ctrl-input" type="text" placeholder="例如：fold" /></label>
+        </div>
+        <div class="form-row-3">
+          <label>默认录制时长
+            <select id="setDefDur" class="ctrl-select">
+              <option value="0">手动停止</option>
+              <option value="5">5 秒</option>
+              <option value="10" selected>10 秒</option>
+              <option value="15">15 秒</option>
+              <option value="20">20 秒</option>
+              <option value="30">30 秒</option>
+              <option value="60">60 秒</option>
+            </select>
+          </label>
+          <label class="chk-box">
+            <span>质检要求 Tracker</span>
+            <span class="chk-inline"><input type="checkbox" id="setReqTracker" checked /> 要求腕带融合 ≥30 帧（纯视觉任务可取消）</span>
+          </label>
+          <label class="chk-box">
+            <span>掉帧严格质检</span>
+            <span class="chk-inline"><input type="checkbox" id="setReqDrop" checked /> 帧间隔 &gt;80ms 自动移入待复核</span>
+          </label>
+        </div>
+        <div class="preset-row">
+          <span class="preset-label">快速套用分组结构：</span>
+          <button id="presetBimanualBtn" class="btn btn-outline" type="button">双手协同 (1组×50条)</button>
+          <button id="presetLRBtn" class="btn btn-outline" type="button">左右手各一组 (2组×25条)</button>
+          <button id="presetPosNegBtn" class="btn btn-outline" type="button">正负样本×左右手 (4组×25条)</button>
+        </div>
+        <div class="groups-header">
+          <span>采集组别配置（支持左手 / 右手 / 双手协同，按组独立编号与质检）</span>
+          <button id="addGroupBtn" class="btn btn-outline" type="button">+ 添加组别</button>
+        </div>
+        <div id="groupsEditor" class="groups-editor"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="saveSettingsBtn" class="btn btn-emerald">保存配置并应用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Banner -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

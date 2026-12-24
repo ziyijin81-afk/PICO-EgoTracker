@@ -10,11 +10,13 @@ public sealed class EgoWristFusion
     public const int WristIndex = 1;
     public const int MinimumCalibrationSamples = 90;
     private const float SamePositionEpsilonMeters = 0.000001f;
-    private const float HandMovedWhileHeldMeters = 0.02f;
+    private const float ContradictoryMotionMeters = 0.10f;
+    private const double ContradictoryMotionSeconds = 0.30;
 
     public struct Result
     {
         public Pose[] joints;
+        public bool[] jointValid;
         public string source;
         public bool trackerApiValid;
         public bool trackerPositionFresh;
@@ -37,21 +39,88 @@ public sealed class EgoWristFusion
     private Vector3 previousTrackerPosition;
     private double previousTrackerTime;
     private double positionHeldSince = -1;
-    private Vector3 handAtHeldStart;
+    private Vector3 heldTrackerLocalWristOffset;
     private bool handAtHeldStartValid;
+    private double contradictorySince = -1, agreementSince = -1;
+    private bool heldPositionRejected;
     private double quarantineUntil;
+    private bool longCalibration;
+    private double firstCalibrationTime, lastCalibrationTime;
+    private int lockedSampleCount;
+    public bool Calibrated => calibrated;
+
+    public void BeginCalibrationVideo()
+    {
+        Reset();
+        longCalibration = true;
+    }
+
+    public void ResetMotionHistory()
+    {
+        havePreviousTracker = false;
+        positionHeldSince = -1;
+        handAtHeldStartValid = false;
+        contradictorySince = agreementSince = -1;
+        heldPositionRejected = false;
+        quarantineUntil = 0;
+    }
+
+    public void InstallCalibration(EgoWristMountCalibration mount)
+    {
+        if (mount == null || !mount.Valid) throw new ArgumentException("Invalid wrist mount calibration");
+        Reset();
+        offset = mount.offset;
+        trackerToHandRotation = mount.rotation.normalized;
+        lockedSampleCount = mount.samples;
+        relativeRotationReady = calibrated = true;
+    }
+
+    public EgoWristMountCalibration FinishCalibrationVideo(long trackerId)
+    {
+        if (!longCalibration || trackerId <= 0 || offsetSamples.Count < 900 ||
+            lastCalibrationTime - firstCalibrationTime < 15.0)
+            throw new InvalidOperationException("Each wrist needs at least 900 valid samples spanning 15 seconds");
+        Vector3 center = MedianOffset(offsetSamples);
+        Quaternion rotation = AverageRotation(rotationSamples);
+        var positions = new List<Vector3>();
+        var rotations = new List<Quaternion>();
+        for (int i = 0; i < offsetSamples.Count; i++)
+            if (Vector3.Distance(offsetSamples[i], center) <= 0.04f &&
+                Quaternion.Angle(rotationSamples[i], rotation) <= 25f)
+            { positions.Add(offsetSamples[i]); rotations.Add(rotationSamples[i]); }
+        if (positions.Count < 900 || positions.Count < offsetSamples.Count * 0.7f)
+            throw new InvalidOperationException("Wrist mount samples disagree; keep the straps fixed and both wrists visible");
+        center = MedianOffset(positions);
+        rotation = AverageRotation(rotations);
+        var distances = new List<float>();
+        var angles = new List<float>();
+        for (int i = 0; i < positions.Count; i++)
+        { distances.Add(Vector3.Distance(positions[i], center)); angles.Add(Quaternion.Angle(rotations[i], rotation)); }
+        distances.Sort(); angles.Sort();
+        int p95 = Math.Min(distances.Count - 1, (int)Math.Ceiling(distances.Count * 0.95) - 1);
+        return new EgoWristMountCalibration {
+            tracker_id = trackerId, offset = center, rotation = rotation, samples = positions.Count,
+            observed_samples = offsetSamples.Count, span_seconds = lastCalibrationTime - firstCalibrationTime,
+            residual_position_p95_m = distances[p95], residual_rotation_p95_deg = angles[p95]
+        };
+    }
 
     public void Reset()
     {
         offsetSamples.Clear();
         rotationSamples.Clear();
         calibrated = false;
+        longCalibration = false;
+        lockedSampleCount = 0;
+        firstCalibrationTime = lastCalibrationTime = 0;
         offset = Vector3.zero;
         trackerToHandRotation = Quaternion.identity;
         relativeRotationReady = false;
         havePreviousTracker = false;
         positionHeldSince = -1;
         handAtHeldStartValid = false;
+        contradictorySince = agreementSince = -1;
+        heldPositionRejected = false;
         quarantineUntil = 0;
     }
 
@@ -94,10 +163,11 @@ public sealed class EgoWristFusion
             havePreviousTracker = false;
             positionHeldSince = -1;
             handAtHeldStartValid = false;
+            contradictorySince = agreementSince = -1;
+            heldPositionRejected = false;
             return false;
         }
 
-        bool held = false;
         if (havePreviousTracker)
         {
             double dt = timeSeconds - previousTrackerTime;
@@ -107,19 +177,50 @@ public sealed class EgoWristFusion
                 if (positionHeldSince < 0)
                 {
                     positionHeldSince = previousTrackerTime;
-                    handAtHeldStartValid = handWristValid;
-                    if (handWristValid) handAtHeldStart = rawWrist.position;
+                    handAtHeldStartValid = false;
+                    contradictorySince = agreementSince = -1;
+                    heldPositionRejected = false;
                 }
-                held = timeSeconds - positionHeldSince >= 0.5;
-                if (handAtHeldStartValid && handWristValid &&
-                    timeSeconds - positionHeldSince >= 0.15 &&
-                    Vector3.Distance(rawWrist.position, handAtHeldStart) >= HandMovedWhileHeldMeters)
-                    held = true;
+                if (!handAtHeldStartValid && handWristValid)
+                {
+                    heldTrackerLocalWristOffset = Quaternion.Inverse(tracker.rotation) *
+                        (rawWrist.position - tracker.position);
+                    handAtHeldStartValid = true;
+                }
+                // A static hand may legitimately produce an identical pose indefinitely.
+                // This API exposes no sensor timestamp: value equality is not evidence
+                // of staleness. Only sustained contradictory optical motion can reject
+                // a held translation; account for rotation of the rigid wrist offset.
+                if (handAtHeldStartValid && handWristValid)
+                {
+                    Vector3 predicted = tracker.position + tracker.rotation * heldTrackerLocalWristOffset;
+                    float disagreement = Vector3.Distance(rawWrist.position, predicted);
+                    if (disagreement >= ContradictoryMotionMeters)
+                    {
+                        agreementSince = -1;
+                        if (contradictorySince < 0) contradictorySince = timeSeconds;
+                        if (timeSeconds - contradictorySince >= ContradictoryMotionSeconds)
+                            heldPositionRejected = true;
+                    }
+                    else
+                    {
+                        contradictorySince = -1;
+                        if (disagreement <= 0.04f)
+                        {
+                            if (agreementSince < 0) agreementSince = timeSeconds;
+                            if (timeSeconds - agreementSince >= 0.5) heldPositionRejected = false;
+                        }
+                        else agreementSince = -1;
+                    }
+                }
+                else contradictorySince = agreementSince = -1;
             }
             else
             {
                 positionHeldSince = -1;
                 handAtHeldStartValid = false;
+                contradictorySince = agreementSince = -1;
+                heldPositionRejected = false;
                 // A reacquired position can move several centimetres in one
                 // Unity frame even while the hand remains still. Wait for it
                 // to settle before using it as the fused wrist root.
@@ -131,18 +232,20 @@ public sealed class EgoWristFusion
         havePreviousTracker = true;
         previousTrackerPosition = tracker.position;
         previousTrackerTime = timeSeconds;
-        return !held && timeSeconds >= quarantineUntil;
+        return !heldPositionRejected && timeSeconds >= quarantineUntil;
     }
 
     public Result Process(double timeSeconds, bool trackerApiValid, Pose tracker,
-                          bool handTracked, Pose[] rawJoints, bool[] jointValid)
+                          bool handTracked, Pose[] rawJoints, bool[] jointValid, bool allowCalibration = true)
     {
         if (rawJoints == null || rawJoints.Length != JointCount ||
             jointValid == null || jointValid.Length != JointCount)
             throw new ArgumentException("Expected 26 hand joints and validity flags");
 
         var merged = new Pose[JointCount];
+        var mergedValid = new bool[JointCount];
         Array.Copy(rawJoints, merged, JointCount);
+        if (handTracked) Array.Copy(jointValid, mergedValid, JointCount);
         bool wristObserved = handTracked && jointValid[WristIndex];
         bool trackerFresh = PositionFresh(timeSeconds, trackerApiValid, tracker,
                                           wristObserved, rawJoints[WristIndex]);
@@ -152,19 +255,22 @@ public sealed class EgoWristFusion
 
         // Estimate the rigid mount transform once per recording. After locking,
         // optical wrist noise must not move or rotate the tracker-driven root.
-        if (!calibrated && trackerFresh && wristObserved)
+        if (allowCalibration && !calibrated && trackerFresh && wristObserved)
         {
             Pose rawWrist = rawJoints[WristIndex];
             Vector3 candidate = Quaternion.Inverse(tracker.rotation) *
                                 (rawWrist.position - tracker.position);
+            if (offsetSamples.Count == 0) firstCalibrationTime = timeSeconds;
+            lastCalibrationTime = timeSeconds;
             offsetSamples.Add(candidate);
             rotationSamples.Add((Quaternion.Inverse(tracker.rotation) * rawWrist.rotation).normalized);
-            if (offsetSamples.Count >= MinimumCalibrationSamples)
+            if (!longCalibration && offsetSamples.Count >= MinimumCalibrationSamples)
             {
                 offset = MedianOffset(offsetSamples);
                 trackerToHandRotation = AverageRotation(rotationSamples);
                 relativeRotationReady = true;
                 calibrated = true;
+                lockedSampleCount = offsetSamples.Count;
             }
         }
 
@@ -192,7 +298,9 @@ public sealed class EgoWristFusion
             else
             {
                 for (int i = 0; i < JointCount; i++) merged[i] = MissingPose();
+                Array.Clear(mergedValid, 0, JointCount);
                 merged[WristIndex] = fusedWrist;
+                mergedValid[WristIndex] = true;
                 source = "tracker_wrist_only";
             }
         }
@@ -205,17 +313,19 @@ public sealed class EgoWristFusion
         else
         {
             for (int i = 0; i < JointCount; i++) merged[i] = MissingPose();
+            Array.Clear(mergedValid, 0, JointCount);
             source = trackerApiValid && !trackerFresh ? "no_hand_tracker_stale" : "no_hand_pose";
         }
 
         return new Result {
             joints = merged,
+            jointValid = mergedValid,
             source = source,
             trackerApiValid = trackerApiValid,
             trackerPositionFresh = trackerFresh,
             handTracked = handTracked,
             handOrientationObserved = orientationObserved,
-            calibrationSamples = offsetSamples.Count,
+            calibrationSamples = calibrated ? lockedSampleCount : offsetSamples.Count,
             validJointCount = validCount,
             trackerLocalWristOffset = offset,
             trackerToWristRotation = trackerToHandRotation,

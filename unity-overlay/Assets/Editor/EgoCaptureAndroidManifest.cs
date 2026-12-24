@@ -11,6 +11,10 @@ public sealed class EgoCaptureAndroidManifest : IPostGenerateGradleAndroidProjec
     {
         string path = Path.Combine(projectPath, "src/main/AndroidManifest.xml");
         string manifest = File.ReadAllText(path);
+        if (!manifest.Contains("android.permission.INTERNET"))
+            manifest = manifest.Replace("<application", "<uses-permission android:name=\"android.permission.INTERNET\" /><application");
+        if (!manifest.Contains("android.permission.WAKE_LOCK"))
+            manifest = manifest.Replace("<application", "<uses-permission android:name=\"android.permission.WAKE_LOCK\" /><application");
         const string original = "android:name=\"com.unity3d.player.UnityPlayerActivity\"";
         const string replacement = "android:name=\"org.local.picoegotracker.EgoCaptureActivity\"";
         if (!manifest.Contains(replacement))

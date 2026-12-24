@@ -12,7 +12,13 @@ public static class EgoCaptureBuild
     public static void BuildAndroid()
     {
         EgoFusionSelfTest.Run();
+        EgoCaptureDataSelfTest.Run();
+        EgoRosCaptureSelfTest.Run();
+        EgoEefCaptureSelfTest.Run();
+        EgoMacBridgeSelfTest.Run();
+        EgoPersistentCalibrationSelfTest.Run();
         EgoFusionSelfTest.ReplayFromCommandLine();
+        EgoStationaryFusionReplay.RunFromCommandLine();
         const string scenePath = "Assets/EgoCapture/EgoCapture.unity";
         var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         var rig = new GameObject("EgoCaptureXRRoot");
@@ -33,14 +39,17 @@ public static class EgoCaptureBuild
         PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.Android, "org.local.picoegotracker");
         PlayerSettings.productName = "PICO EgoTracker";
         PlayerSettings.bundleVersion = "1.0";
-        PlayerSettings.Android.bundleVersionCode = 20;
+        PlayerSettings.Android.bundleVersionCode = EgoMacBridge.BuildCode;
         PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, ScriptingImplementation.IL2CPP);
         PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
         PlayerSettings.Android.targetSdkVersion = AndroidSdkVersions.AndroidApiLevelAuto;
         PlayerSettings.allowUnsafeCode = true;
 
         string projectRoot = Path.GetDirectoryName(Application.dataPath);
-        string output = Path.GetFullPath(Path.Combine(projectRoot, "..", "Builds", "PICOEgoTrackerFusion.apk"));
+        string output = Path.GetFullPath(Path.Combine(projectRoot, "..", "Builds", "PICOEgoTrackerCapture.apk"));
+        string[] args = Environment.GetCommandLineArgs();
+        int outputArg = Array.IndexOf(args, "-egoOutput");
+        if (outputArg >= 0 && outputArg + 1 < args.Length) output = Path.GetFullPath(args[outputArg + 1]);
         Directory.CreateDirectory(Path.GetDirectoryName(output));
         var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
             scenes = new[] { scenePath },

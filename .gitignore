@@ -44,3 +44,8 @@ UnityConnectSettings.asset
 __pycache__/
 *.pyc
 .DS_Store
+
+# Capture Studio local config & bundled binaries
+PICO-Capture-Studio/studio_settings.json
+PICO-Capture-Studio/apk/
+PICO-Capture-Studio/platform-tools/

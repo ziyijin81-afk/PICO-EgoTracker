@@ -2,13 +2,18 @@ package org.local.picoegotracker;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -28,6 +33,7 @@ public class EgoCaptureActivity extends UnityPlayerActivity {
     private boolean watchingVolume;
     private static final String RECOVERY_PREFS = "egocapture_camera_recovery";
     private static final String LAST_RESTART = "last_restart_elapsed_ms";
+    private PowerManager.WakeLock partialWakeLock;
     private final Runnable volumeWatcher = new Runnable() {
         @Override public void run() {
             if (!watchingVolume) return;
@@ -40,9 +46,46 @@ public class EgoCaptureActivity extends UnityPlayerActivity {
         }
     };
 
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 27) {
+            setTurnScreenOn(true);
+            setShowWhenLocked(true);
+        }
+        acquirePartialWakeLock();
+    }
+
+    private void acquirePartialWakeLock() {
+        try {
+            if (partialWakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    partialWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "org.local.picoegotracker:capture_wakelock");
+                    partialWakeLock.setReferenceCounted(false);
+                }
+            }
+            if (partialWakeLock != null && !partialWakeLock.isHeld()) {
+                partialWakeLock.acquire(4L * 60L * 60L * 1000L);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "acquirePartialWakeLock failed", e);
+        }
+    }
+
+    private void releasePartialWakeLock() {
+        try {
+            if (partialWakeLock != null && partialWakeLock.isHeld()) {
+                partialWakeLock.release();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "releasePartialWakeLock failed", e);
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        acquirePartialWakeLock();
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         lastMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
         watchingVolume = true;
@@ -55,6 +98,46 @@ public class EgoCaptureActivity extends UnityPlayerActivity {
         volumeHandler.removeCallbacks(volumeWatcher);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        releasePartialWakeLock();
+        super.onDestroy();
+    }
+
+    public int getBatteryPercent() {
+        try {
+            Intent status = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (status == null) return -1;
+            int level = status.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = status.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            if (level < 0 || scale <= 0) return -1;
+            return Math.round(level * 100f / scale);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    public float getBatteryTempC() {
+        try {
+            Intent status = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (status == null) return -1.0f;
+            int temp = status.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+            return temp > 0 ? temp / 10.0f : -1.0f;
+        } catch (Exception e) {
+            return -1.0f;
+        }
+    }
+
+    public boolean isCharging() {
+        try {
+            Intent status = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (status == null) return false;
+            int plugged = status.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+            return plugged > 0;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void sendVolumeButton(String button, String source) {

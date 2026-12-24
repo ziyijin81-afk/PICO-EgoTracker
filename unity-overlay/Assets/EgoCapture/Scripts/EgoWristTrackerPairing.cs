@@ -10,13 +10,6 @@ public sealed class EgoWristTrackerPairing
     public const float MaximumWristDistance = 0.20f;
     public const float MinimumDistanceMargin = 0.04f;
     private const double MinimumObservationSeconds = 0.30;
-    private const double MaximumPositionHoldSeconds = 0.50;
-    private sealed class Observation
-    {
-        public Vector3 position;
-        public double changedAt;
-    }
-    private readonly Dictionary<long, Observation> observations = new Dictionary<long, Observation>();
     private long candidateId;
     private double candidateSince, previousFrameTime = -1;
     public long SelectedId { get; private set; }
@@ -29,7 +22,6 @@ public sealed class EgoWristTrackerPairing
         CandidateSamples = 0;
         SelectedDistance = 0;
         previousFrameTime = -1;
-        observations.Clear();
     }
 
     public long Process(double seconds, bool wristObserved, Vector3 wrist,
@@ -46,18 +38,8 @@ public sealed class EgoWristTrackerPairing
         {
             if (pair.Key <= 0 || !Finite(pair.Value.position)) continue;
             Vector3 position = pair.Value.position;
-            if (!observations.TryGetValue(pair.Key, out Observation observation))
-            {
-                observation = new Observation { position = position, changedAt = seconds };
-                observations[pair.Key] = observation;
-            }
-            else if ((position - observation.position).sqrMagnitude > 1e-12f)
-            {
-                observation.position = position;
-                observation.changedAt = seconds;
-            }
-            // Reject held API poses; they can look deceptively close to a wrist.
-            if (seconds - observation.changedAt >= MaximumPositionHoldSeconds) continue;
+            // validTrackers contains current successful SDK reads. A motionless
+            // Tracker can be paired when its wrist becomes visible later.
             if (pair.Key == reservedTrackerId) continue;
             float distance = Vector3.Distance(wrist, position);
             // A tracker must be clearly closer to this wrist than to the other

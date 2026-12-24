@@ -21,7 +21,7 @@ using UnityEngine.UI;
 
 // EgoKit-style ego video + head/hand pose capture, with an extra independent
 // Motion Tracker stream and independently calibrated bilateral wrist fusion.
-public sealed class EgoCaptureRecorder : MonoBehaviour
+public sealed partial class EgoCaptureRecorder : MonoBehaviour
 {
     private const string HandPermission = "com.picovr.permission.HAND_TRACKING";
     private static readonly CultureInfo C = CultureInfo.InvariantCulture;
@@ -45,6 +45,10 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
 
     private StreamWriter posesWriter, trackerWriter, videoFrameWriter, statusWriter;
     private StreamWriter fusedPosesWriter, fusionStatusWriter, leftFusionStatusWriter;
+    private EgoCaptureDataWriter captureData;
+    private XRInputSubsystem inputSubsystem;
+    private double lastVideoMono;
+    private string recordingError;
     private readonly EgoWristFusion leftFusion = new EgoWristFusion();
     private readonly EgoWristFusion rightFusion = new EgoWristFusion();
     private readonly EgoBilateralTrackerPairing pairing = new EgoBilateralTrackerPairing();
@@ -81,9 +85,44 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
     private SleepDelayTimeEnum originalSystemSleepDelay;
     private bool awakeDelaysCaptured, awakeDelaysRequested, screenOffNeverConfirmed;
     private int screenOffSetResult = -1;
+    private readonly StringBuilder poseLineBuf = new StringBuilder(4096);
+    private readonly StringBuilder fusedLineBuf = new StringBuilder(4096);
+    private readonly StringBuilder trackerRowBuf = new StringBuilder(160);
+    private readonly Pose[] leftJointsBuf = new Pose[26], rightJointsBuf = new Pose[26];
+    private readonly bool[] leftJointValidBuf = new bool[26], rightJointValidBuf = new bool[26];
+    private readonly int[] leftJointStateBuf = new int[26], rightJointStateBuf = new int[26];
+    private int cachedBatteryPercent = -1;
+    private float cachedBatteryTempC = -1f;
+    private bool cachedIsCharging;
+    private double nextBatteryPollMono;
+    public bool IsRecording => recording;
+
+    private void RefreshBatteryTelemetry()
+    {
+        double now = Time.realtimeSinceStartupAsDouble;
+        if (now < nextBatteryPollMono) return;
+        nextBatteryPollMono = now + 5.0;
+#if UNITY_ANDROID && !UNITY_EDITOR
+        try
+        {
+            using (var unity = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+            using (var activity = unity.GetStatic<AndroidJavaObject>("currentActivity"))
+            {
+                cachedBatteryPercent = activity.Call<int>("getBatteryPercent");
+                cachedBatteryTempC = activity.Call<float>("getBatteryTempC");
+                cachedIsCharging = activity.Call<bool>("isCharging");
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("EgoCapture battery telemetry read failed: " + e.Message);
+        }
+#endif
+    }
 
     private void Awake()
     {
+        gameObject.AddComponent<EgoMacBridge>();
         Application.targetFrameRate = 90;
         previousSleepTimeout = Screen.sleepTimeout;
         Screen.sleepTimeout = SleepTimeout.NeverSleep;
@@ -101,6 +140,7 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
 
     private void Start()
     {
+        LoadWristCalibration();
         try
         {
             if (!PXR_Enterprise.InitEnterpriseService())
@@ -152,9 +192,19 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
             }
             catch (Exception e) { Debug.LogWarning("EgoCapture auto sleep OFF failed: " + e); }
         }
+        if (enterpriseBound && !proximitySensorChanged)
+        {
+            try
+            {
+                PXR_Enterprise.SwitchSystemFunction(
+                    SystemFunctionSwitchEnum.SFS_PSENSOR, SwitchEnum.S_OFF);
+                proximitySensorChanged = true;
+                Debug.Log("EgoCapture requested proximity sensor OFF while app is active");
+            }
+            catch (Exception e) { Debug.LogWarning("EgoCapture proximity sensor OFF failed: " + e); }
+        }
         // Configure the PICO proximity screen-off policy itself, rather than
-        // relying only on Unity/Android window keep-screen-on. Leave the physical
-        // proximity sensor enabled; its readings are useful for diagnosis.
+        // relying only on Unity/Android window keep-screen-on.
         if (!awakeDelaysRequested)
         {
             try
@@ -237,7 +287,7 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         if (initializing || recording || paused || disposed) yield break;
         initializing = true;
 
-        float awakeDeadline = Time.realtimeSinceStartup + 5f;
+        float awakeDeadline = Time.realtimeSinceStartup + 1.5f;
         while (!paused && Time.realtimeSinceStartup < awakeDeadline &&
                (!enterpriseBound || originalAutoSleep < 0 || originalProximitySensor < 0))
             yield return new WaitForSecondsRealtime(0.1f);
@@ -448,12 +498,30 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
             StartCoroutine(InitializeWhenReady());
     }
 
-    private void StartRecording()
+    private void StartRecording(string trigger = "volume_plus")
     {
         if (paused || recording || finalizing || cameraResumePending || !cameraCapturing) return;
+        if (trigger != "calibration_start" && trackerIds.Count > 0 && !wristCalibrationReady)
+        { calibrationMessage = wristCalibration == null ? "calibration_required" : "saved_waiting_wrist_verification"; return; }
+        if (trigger == "calibration_start" && trackerIds.Count < 2)
+        { calibrationMessage = "two_trackers_required"; return; }
+        try { StartRecordingSession(trigger); }
+        catch (Exception e)
+        {
+            recordingError = "recording start failed: " + e.Message;
+            Debug.LogError("EgoCapture " + e);
+            if (string.IsNullOrEmpty(sessionDirectory) || !Directory.Exists(sessionDirectory)) return;
+            recording = true;
+            StopRecording("recording_start_failed");
+        }
+    }
+
+    private void StartRecordingSession(string trigger)
+    {
         savedUntil = 0;
+        recordingError = null;
         sessionDirectory = Path.Combine(Application.persistentDataPath, "Recordings",
-            DateTime.Now.ToString("yyyyMMdd_HHmmss", C));
+            DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", C) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8));
         Directory.CreateDirectory(sessionDirectory);
         posesWriter = CreateWriter("poses.txt");
         trackerWriter = CreateWriter("tracker.txt");
@@ -470,10 +538,14 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         fusedPosesWriter.WriteLine("# Experimental bilateral wrist fusion; same head/left[26]/right[26] layout as poses.txt; 0=Palm 1=Wrist; check fusion_status_left.txt for left and fusion_status.txt for right before using a frame");
         fusionStatusWriter.WriteLine("# pose_idx t_ms source tracker_id tracker_api_valid tracker_position_fresh pico_right_tracked valid_right_joints calibration_samples hand_orientation_observed offset_x_m offset_y_m offset_z_m calibration_frozen tracker_to_wrist_qx tracker_to_wrist_qy tracker_to_wrist_qz tracker_to_wrist_qw");
         leftFusionStatusWriter.WriteLine("# pose_idx t_ms source tracker_id tracker_api_valid tracker_position_fresh pico_left_tracked valid_left_joints calibration_samples hand_orientation_observed offset_x_m offset_y_m offset_z_m calibration_frozen tracker_to_wrist_qx tracker_to_wrist_qy tracker_to_wrist_qz tracker_to_wrist_qw");
-        leftFusion.Reset();
-        rightFusion.Reset();
-        pairing.Reset();
-        selectedLeftWristTrackerId = selectedRightWristTrackerId = 0;
+        if (trigger == "calibration_start") BeginWristCalibrationVideo();
+        else
+        {
+            calibrationVideo = false;
+            recordingKind = "task";
+            leftFusion.ResetMotionHistory();
+            rightFusion.ResetMotionHistory();
+        }
         lastLeftFusionSource = lastFusionSource = "pico_only";
         leftCalibrationSamples = rightCalibrationSamples = 0;
         fusedFrames = trackerStaleFrames = leftFusedFrames = leftTrackerStaleFrames = 0;
@@ -481,6 +553,17 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         startUtc = DateTime.UtcNow;
         poseFrames = videoFrames = 0;
         lastCaptureTime = 0;
+        lastVideoMono = startMono;
+        inputSubsystem = XRGeneralSettings.Instance?.Manager?.activeLoader?.GetLoadedSubsystem<XRInputSubsystem>();
+        if (inputSubsystem != null) inputSubsystem.trackingOriginUpdated += OnTrackingOriginChanged;
+        var jointNames = Array.ConvertAll(PoseJointOrder, id => id.ToString());
+        captureData = new EgoCaptureDataWriter(sessionDirectory,
+            Path.Combine(Application.persistentDataPath, "capture_config.json"), startMono, startUtc,
+            cameraWidth, cameraHeight, cameraFps,
+            inputSubsystem != null ? inputSubsystem.GetTrackingOriginMode().ToString() : "unknown", jointNames, trigger);
+        SaveCameraCalibration();
+        captureData.SetWristCalibration(calibrationVideo ? null : wristCalibration,
+            recordingKind, calibrationVideo ? "collecting" : wristCalibrationReady ? "reused" : "pico_only");
 
         if (cameraCapturing)
         {
@@ -493,7 +576,7 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
             catch (Exception e)
             {
                 cameraStatus = "encoder exception: " + e.GetType().Name + " " + e.Message;
-                Debug.LogError("EgoCapture " + e);
+                throw;
             }
         }
         File.WriteAllText(Path.Combine(sessionDirectory, "log.txt"),
@@ -509,8 +592,8 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
             ", screen-off set result=" + screenOffSetResult +
             ", original auto-sleep switch ordinal=" + originalAutoSleep + "\n" +
             "Raw Tracker and PICO hand streams are unchanged. Experimental bilateral fusion is in poses_fused.txt; left status in fusion_status_left.txt, right status in fusion_status.txt.\n" +
-            "Bilateral Tracker selection: each wrist needs a nearby fresh Tracker within 0.20 m, a 0.04 m margin over competing devices and the other visible wrist, 30 samples and 0.30 s. One-to-one assignments; no numeric ID preference. IDs lock per recording and are logged per hand.\n" +
-            "Fusion mode: locked rigid mount. Position and rotation offsets freeze after " + EgoWristFusion.MinimumCalibrationSamples + " valid paired samples; independently per hand; reset on each recording.\n" +
+            "Bilateral Tracker selection: optical one-to-one proximity confirmation, 30 samples and 0.30 s; saved mount parameters persist across task recordings.\n" +
+            "Fusion mode: persistent rigid wrist mounts from a dedicated 30-second calibration video; task recordings reuse the saved offsets without recalibration.\n" +
             "Keep both wrists apart and visible at recording start; a slipped mount or wrist flexion relative to a forearm-mounted Tracker breaks the rigid calibration. Stale/jump fallback to PICO. Not validated as an absolute accuracy improvement.\n");
         recording = true;
         KeepAppAwake();
@@ -520,22 +603,86 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
     private StreamWriter CreateWriter(string filename) =>
         new StreamWriter(Path.Combine(sessionDirectory, filename), false, new UTF8Encoding(false), 65536);
 
+    private void SaveCameraCalibration()
+    {
+        var snapshot = new EgoCaptureDataWriter.CameraCalibration {
+            width = cameraWidth, height = cameraHeight
+        };
+        try
+        {
+            var result = PXR_CameraImage.GetCameraIntrinsics(LeftCamera, out var intrinsics);
+            snapshot.intrinsics_result = result.ToString();
+            snapshot.fx = intrinsics.focalLength.X;
+            snapshot.fy = intrinsics.focalLength.Y;
+            snapshot.cx = intrinsics.principalPoint.X;
+            snapshot.cy = intrinsics.principalPoint.Y;
+            snapshot.intrinsics_valid = result == PxrResult.SUCCESS &&
+                snapshot.fx > 0 && snapshot.fy > 0 &&
+                !float.IsNaN(snapshot.fx) && !float.IsInfinity(snapshot.fx) &&
+                !float.IsNaN(snapshot.fy) && !float.IsInfinity(snapshot.fy) &&
+                !float.IsNaN(snapshot.cx) && !float.IsInfinity(snapshot.cx) &&
+                !float.IsNaN(snapshot.cy) && !float.IsInfinity(snapshot.cy);
+            if (snapshot.intrinsics_valid)
+                snapshot.K_row_major = new[] { snapshot.fx, 0, snapshot.cx,
+                    0, snapshot.fy, snapshot.cy, 0, 0, 1 };
+        }
+        catch (Exception e) { snapshot.intrinsics_result = e.GetType().Name + ": " + e.Message; }
+        try
+        {
+            var result = PXR_CameraImage.GetCameraExtrinsics(LeftCamera, out var extrinsics);
+            snapshot.extrinsics_result = result.ToString();
+            snapshot.extrinsics_valid = result == PxrResult.SUCCESS;
+            if (snapshot.extrinsics_valid)
+            {
+                var p = extrinsics.pose.Position;
+                var q = extrinsics.pose.Orientation;
+                snapshot.sdk_extrinsics_position = new Vector3(p.X, p.Y, p.Z);
+                snapshot.sdk_extrinsics_rotation = new Quaternion(q.X, q.Y, q.Z, q.W);
+            }
+        }
+        catch (Exception e) { snapshot.extrinsics_result = e.GetType().Name + ": " + e.Message; }
+        captureData.SaveCameraCalibration(snapshot);
+    }
+
+    private void OnTrackingOriginChanged(XRInputSubsystem subsystem) =>
+        captureData?.OriginChanged(Time.realtimeSinceStartupAsDouble, subsystem.GetTrackingOriginMode().ToString());
+
     private void Update()
     {
         KeepAppAwake();
+        UpdateSavedCalibrationPreview();
         UpdateRecordingStatus();
         if (!recording || paused) return;
-        WritePoseAndTrackers();
-        if (cameraCapturing && videoRecorder != null) WriteVideoFrame();
-        if (poseFrames % 90 == 0)
+        try
         {
-            posesWriter.Flush();
-            trackerWriter.Flush();
-            statusWriter.Flush();
-            videoFrameWriter.Flush();
-            fusedPosesWriter.Flush();
-            fusionStatusWriter.Flush();
-            leftFusionStatusWriter.Flush();
+            WritePoseAndTrackers();
+            if (cameraCapturing && videoRecorder != null) WriteVideoFrame();
+            if (calibrationVideo && Time.realtimeSinceStartupAsDouble - startMono >= CalibrationVideoSeconds)
+            { StopRecording("calibration_complete"); return; }
+            if (Time.realtimeSinceStartupAsDouble - lastVideoMono > 3.0)
+            {
+                recordingError = "No new RGB frame for 3 seconds";
+                captureData?.Event("video_stalled", Time.realtimeSinceStartupAsDouble, recordingError);
+                StopRecording("video_stalled");
+                return;
+            }
+            if (poseFrames % 90 == 0)
+            {
+                posesWriter.Flush();
+                trackerWriter.Flush();
+                statusWriter.Flush();
+                videoFrameWriter.Flush();
+                fusedPosesWriter.Flush();
+                fusionStatusWriter.Flush();
+                leftFusionStatusWriter.Flush();
+                captureData?.Flush();
+            }
+        }
+        catch (Exception e)
+        {
+            recordingError = "data write failed: " + e.Message;
+            Debug.LogError("EgoCapture " + e);
+            StopRecording("data_write_failed");
         }
     }
 
@@ -582,8 +729,9 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         if (recording)
         {
             int seconds = Math.Max(0, (int)(Time.realtimeSinceStartupAsDouble - startMono));
-            recordingStatusText.text = "REC  " + (seconds / 60).ToString("00") + ":" +
-                (seconds % 60).ToString("00") + "  |  VOL- STOP\n" +
+            recordingStatusText.text = (calibrationVideo ? "CAL 30s  " : "REC  ") + (seconds / 60).ToString("00") + ":" +
+                (seconds % 60).ToString("00") + "  |  VOL- STOP  |  CAM EEF " +
+                (captureData != null && captureData.Eef.CameraExtrinsicsValid ? "OK" : "INVALID") + "\n" +
                 HandStatusLabel("LEFT", selectedLeftWristTrackerId, lastLeftFusionSource,
                     pairing.Left.CandidateSamples, leftCalibrationSamples) + "\n" +
                 HandStatusLabel("RIGHT", selectedRightWristTrackerId, lastFusionSource,
@@ -594,6 +742,11 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         {
             recordingStatusText.text = "SAVING VIDEO...";
             recordingStatusText.color = Color.yellow;
+        }
+        else if (!string.IsNullOrEmpty(recordingError))
+        {
+            recordingStatusText.text = "RECORDING ERROR  |  VOL+ RETRY\n" + recordingError;
+            recordingStatusText.color = Color.red;
         }
         else if (Time.realtimeSinceStartup < savedUntil)
         {
@@ -608,6 +761,11 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         }
         else if (cameraCapturing)
         {
+            if (!wristCalibrationReady && trackerIds.Count > 0)
+            {
+                recordingStatusText.text = "READY | WRIST CALIBRATION REQUIRED | MAC: CALIBRATE 30s";
+                return;
+            }
             recordingStatusText.text = "READY  |  VOL+ START";
             recordingStatusText.color = Color.white;
         }
@@ -628,7 +786,7 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
             "  PAIR " + samples + "/" + EgoWristTrackerPairing.MinimumSamples + "  KEEP HANDS APART");
         string state = source == "tracker_root_pico_fingers" ? "FUSED LOCKED" :
                        source == "tracker_wrist_only" ? "WRIST ONLY" :
-                       source == "pico_calibrating" ? "CAL " + calibration + "/" + EgoWristFusion.MinimumCalibrationSamples :
+                       source == "pico_calibrating" ? "CAL SAMPLES " + calibration :
                        source.Contains("stale") ? "PICO (STALE)" :
                        source == "no_hand_pose" ? "NO HAND / TRACKER LOST" : "PICO (TRACKER LOST)";
         return side + "  Tracker " + id + "  " + state;
@@ -655,12 +813,16 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
 
     private void WritePoseAndTrackers()
     {
-        long tMs = (long)Math.Round((Time.realtimeSinceStartupAsDouble - startMono) * 1000.0);
+        double readStart = Time.realtimeSinceStartupAsDouble;
+        long utcTicks = DateTime.UtcNow.Ticks;
+        long tMs = (long)Math.Round((readStart - startMono) * 1000.0);
         var head = InputDevices.GetDeviceAtXRNode(XRNode.Head);
         Vector3 hp = Vector3.zero;
         Quaternion hq = Quaternion.identity;
-        bool headValid = head.TryGetFeatureValue(CommonUsages.devicePosition, out hp) &&
-                         head.TryGetFeatureValue(CommonUsages.deviceRotation, out hq);
+        bool headPositionValid = head.TryGetFeatureValue(CommonUsages.devicePosition, out hp);
+        bool headRotationValid = head.TryGetFeatureValue(CommonUsages.deviceRotation, out hq);
+        head.TryGetFeatureValue(CommonUsages.trackingState, out InputTrackingState headTrackingState);
+        head.TryGetFeatureValue(CommonUsages.isTracked, out bool headTracked);
         if (handSubsystem == null || !handSubsystem.running)
         {
             var loader = XRGeneralSettings.Instance?.Manager?.activeLoader;
@@ -672,18 +834,21 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         bool leftActive = handsReady && left.isTracked;
         bool rightActive = handsReady && right.isTracked;
 
-        var line = new StringBuilder(4096);
+        var line = poseLineBuf;
+        line.Clear();
         line.Append(poseFrames).Append(' ').Append(tMs);
-        AppendPose(line, headValid ? hp : Vector3.zero, headValid ? hq : Quaternion.identity);
-        var leftJoints = new Pose[PoseJointOrder.Length];
-        var rightJoints = new Pose[PoseJointOrder.Length];
-        var leftJointValid = new bool[PoseJointOrder.Length];
-        var rightJointValid = new bool[PoseJointOrder.Length];
+        AppendPose(line, headPositionValid ? hp : Vector3.zero, headRotationValid ? hq : Quaternion.identity);
+        var leftJoints = leftJointsBuf;
+        var rightJoints = rightJointsBuf;
+        var leftJointValid = leftJointValidBuf;
+        var rightJointValid = rightJointValidBuf;
+        var leftJointState = leftJointStateBuf;
+        var rightJointState = rightJointStateBuf;
         for (int i = 0; i < PoseJointOrder.Length; i++)
-            leftJointValid[i] = AppendJoint(line, left, leftActive, PoseJointOrder[i], out leftJoints[i]);
+            leftJointValid[i] = AppendJoint(line, left, leftActive, PoseJointOrder[i], out leftJoints[i], out leftJointState[i]);
         for (int i = 0; i < PoseJointOrder.Length; i++)
             rightJointValid[i] = AppendJoint(line, right, rightActive,
-                                             PoseJointOrder[i], out rightJoints[i]);
+                                             PoseJointOrder[i], out rightJoints[i], out rightJointState[i]);
         posesWriter.WriteLine(line);
 
         sortedTrackerIds.Clear();
@@ -698,12 +863,15 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
             if (result == 0 && valid)
                 validTrackerPoses[id] = new Pose(location.pose.Position.ToVector3(),
                                                 location.pose.Orientation.ToQuat());
-            var row = new StringBuilder(160);
+            var row = trackerRowBuf;
+            row.Clear();
             row.Append(poseFrames).Append(' ').Append(tMs).Append(' ').Append(id)
                .Append(' ').Append(result).Append(' ').Append(valid ? 1 : 0);
             AppendPose(row, result == 0 && valid ? location.pose.Position.ToVector3() : Vector3.zero,
                             result == 0 && valid ? location.pose.Orientation.ToQuat() : Quaternion.identity);
             trackerWriter.WriteLine(row);
+            captureData.Ros.WriteTracker(poseFrames, tMs, id, result, valid,
+                result == 0 && valid ? validTrackerPoses[id] : new Pose(Vector3.zero, Quaternion.identity));
         }
         pairing.Process(tMs / 1000.0, leftActive && leftJointValid[1], leftJoints[1].position,
             rightActive && rightJointValid[1], rightJoints[1].position, validTrackerPoses);
@@ -716,9 +884,10 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         bool rightTrackerApiValid = selectedRightWristTrackerId != 0 &&
             validTrackerPoses.TryGetValue(selectedRightWristTrackerId, out rightTrackerPose);
         var fusedLeft = leftFusion.Process(tMs / 1000.0, leftTrackerApiValid,
-            leftTrackerPose, leftActive, leftJoints, leftJointValid);
+            leftTrackerPose, leftActive, leftJoints, leftJointValid, calibrationVideo);
         var fused = rightFusion.Process(tMs / 1000.0, rightTrackerApiValid,
-            rightTrackerPose, rightActive, rightJoints, rightJointValid);
+            rightTrackerPose, rightActive, rightJoints, rightJointValid, calibrationVideo);
+        SetMacRecordedHands(leftJoints, rightJoints, leftJointValid, rightJointValid, fusedLeft, fused);
         lastLeftFusionSource = fusedLeft.source;
         lastFusionSource = fused.source;
         leftCalibrationSamples = fusedLeft.calibrationSamples;
@@ -727,9 +896,10 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         if (fused.source == "tracker_root_pico_fingers") fusedFrames++;
         if (leftTrackerApiValid && !fusedLeft.trackerPositionFresh) leftTrackerStaleFrames++;
         if (rightTrackerApiValid && !fused.trackerPositionFresh) trackerStaleFrames++;
-        var fusedLine = new StringBuilder(4096);
+        var fusedLine = fusedLineBuf;
+        fusedLine.Clear();
         fusedLine.Append(poseFrames).Append(' ').Append(tMs);
-        AppendPose(fusedLine, headValid ? hp : Vector3.zero, headValid ? hq : Quaternion.identity);
+        AppendPose(fusedLine, headPositionValid ? hp : Vector3.zero, headRotationValid ? hq : Quaternion.identity);
         for (int i = 0; i < PoseJointOrder.Length; i++)
             AppendPose(fusedLine, fusedLeft.joints[i].position, fusedLeft.joints[i].rotation);
         for (int i = 0; i < PoseJointOrder.Length; i++)
@@ -737,10 +907,21 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         fusedPosesWriter.WriteLine(fusedLine);
         WriteFusionStatus(leftFusionStatusWriter, poseFrames, tMs, selectedLeftWristTrackerId, fusedLeft);
         WriteFusionStatus(fusionStatusWriter, poseFrames, tMs, selectedRightWristTrackerId, fused);
+        captureData.Ros.WriteHands(poseFrames, tMs,
+            new Pose(headPositionValid ? hp : Vector3.zero, headRotationValid ? hq : Quaternion.identity),
+            leftJoints, rightJoints, selectedLeftWristTrackerId, selectedRightWristTrackerId, fusedLeft, fused);
+        captureData.Eef.WriteFrame(poseFrames, (long)Math.Round((readStart - startMono) * 1e9),
+            captureData.OriginEpoch, new Pose(hp, hq), headPositionValid && headRotationValid && headTracked,
+            leftJoints, rightJoints, leftJointValid, rightJointValid,
+            selectedLeftWristTrackerId, selectedRightWristTrackerId, fusedLeft, fused);
         statusWriter.WriteLine(poseFrames + " " + tMs + " " + (handsReady ? 1 : 0) + " " +
             (leftActive ? 1 : 0) + " " + CountValid(leftJointValid) + " " +
             (handsReady ? 1 : 0) + " " + (rightActive ? 1 : 0) + " " +
             CountValid(rightJointValid) + " " + sortedTrackerIds.Count);
+        captureData.WritePose(poseFrames, tMs, readStart, Time.realtimeSinceStartupAsDouble, utcTicks,
+            headPositionValid, headRotationValid, (int)headTrackingState, headTracked,
+            leftJointValid, rightJointValid, fusedLeft.jointValid, fused.jointValid,
+            leftJointState, rightJointState);
         poseFrames++;
     }
 
@@ -781,8 +962,9 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
     }
 
     private static bool AppendJoint(StringBuilder row, XRHand hand, bool active,
-                                    XRHandJointID jointId, out Pose pose)
+                                    XRHandJointID jointId, out Pose pose, out int trackingState)
     {
+        trackingState = active ? (int)hand.GetJoint(jointId).trackingState : 0;
         if (!active || !hand.GetJoint(jointId).TryGetPose(out pose))
         {
             pose = new Pose(Vector3.zero, Quaternion.identity);
@@ -808,9 +990,12 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         if (result != PxrResult.SUCCESS) return;
         try
         {
+            if (lastCaptureTime != 0 && captureTime <= lastCaptureTime) return;
             result = PXR_CameraImage.GetCameraImageData(LeftCamera, imageId, out var raw);
             if (result != PxrResult.SUCCESS || raw.buffer == IntPtr.Zero ||
-                raw.width != cameraWidth || raw.height != cameraHeight || raw.bytesPerPixel != 4)
+                raw.width != cameraWidth || raw.height != cameraHeight || raw.bytesPerPixel != 4 ||
+                raw.stride < cameraWidth * 4 ||
+                raw.bufferSize < (long)raw.stride * (cameraHeight - 1) + cameraWidth * 4)
                 return;
 
             long pts = videoClock.timestamp;
@@ -827,10 +1012,12 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
                 fixed (byte* ptr = tightRgba) videoRecorder.CommitFrame(ptr, pts);
             }
             lastCaptureTime = captureTime;
+            double mono = Time.realtimeSinceStartupAsDouble;
             videoFrameWriter.WriteLine(videoFrames + " " +
-                (long)Math.Round((Time.realtimeSinceStartupAsDouble - startMono) * 1000.0) + " " +
+                (long)Math.Round((mono - startMono) * 1000.0) + " " +
                 pts + " " + captureTime + " " +
-                Time.realtimeSinceStartupAsDouble.ToString("R", C) + " " + DateTime.UtcNow.Ticks);
+                mono.ToString("R", C) + " " + DateTime.UtcNow.Ticks);
+            lastVideoMono = mono;
             videoFrames++;
         }
         catch (Exception e)
@@ -849,34 +1036,54 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
             for (int i = 0; i < Math.Min(data.trackerIds.Length, (int)data.trackerCount); i++)
                 trackerIds.Add(data.trackerIds[i]);
         Debug.Log("EgoCapture tracker IDs: " + string.Join(",", trackerIds));
+        captureData?.Event("tracker_inventory", Time.realtimeSinceStartupAsDouble, string.Join(",", trackerIds));
     }
 
     private void OnTrackerConnection(long id, int state)
     {
         if (state == 1) trackerIds.Add(id);
         else trackerIds.Remove(id);
+        if (state != 1 && !recording && !calibrationVideo)
+        { wristCalibrationReady = false; pairing.Reset(); calibrationMessage = "saved_waiting_wrist_verification"; }
         Debug.Log("EgoCapture tracker " + id + " state=" + state);
+        captureData?.Event("tracker_connection", Time.realtimeSinceStartupAsDouble, id + " state=" + state);
     }
 
-    private async void StopRecording()
+    private async void StopRecording(string reason = "volume_minus")
     {
         if (!recording) return;
         recording = false;
         finalizing = true;
+        double endMono = Time.realtimeSinceStartupAsDouble;
+        DateTime endUtc = DateTime.UtcNow;
+        if (inputSubsystem != null) inputSubsystem.trackingOriginUpdated -= OnTrackingOriginChanged;
+        var data = captureData;
+        captureData = null;
+        string videoStatus = "missing";
+        string videoError = recordingError ?? "";
         savedSeconds = Math.Max(0, (int)(Time.realtimeSinceStartupAsDouble - startMono));
-        posesWriter?.Dispose(); trackerWriter?.Dispose();
-        videoFrameWriter?.Dispose(); statusWriter?.Dispose();
-        fusedPosesWriter?.Dispose(); fusionStatusWriter?.Dispose(); leftFusionStatusWriter?.Dispose();
+        foreach (var writer in new[] { posesWriter, trackerWriter, videoFrameWriter, statusWriter,
+            fusedPosesWriter, fusionStatusWriter, leftFusionStatusWriter })
+        {
+            try { writer?.Dispose(); }
+            catch (Exception e)
+            {
+                recordingError = "data flush failed: " + e.Message;
+                videoError = recordingError;
+                Debug.LogError("EgoCapture " + recordingError);
+            }
+        }
         posesWriter = trackerWriter = videoFrameWriter = statusWriter = null;
         fusedPosesWriter = fusionStatusWriter = leftFusionStatusWriter = null;
         string logPath = Path.Combine(sessionDirectory, "log.txt");
-        File.AppendAllText(logPath, "Ended: " + DateTime.UtcNow.ToString("O", C) + "\n" +
+        try { File.AppendAllText(logPath, "Ended: " + endUtc.ToString("O", C) + "\n" +
             "Pose frames: " + poseFrames + "\nVideo frames: " + videoFrames + "\n" +
             "Full fused left-hand frames: " + leftFusedFrames + "\n" +
             "Full fused right-hand frames: " + fusedFrames + "\n" +
             "Left Tracker API-valid but position rejected frames: " + leftTrackerStaleFrames + "\n" +
             "Tracker API-valid but position rejected frames: " + trackerStaleFrames + "\n" +
-            "Camera final status: " + cameraStatus + "\n");
+            "Camera final status: " + cameraStatus + "\n"); }
+        catch (Exception e) { Debug.LogError("EgoCapture log: " + e); }
         var recorder = videoRecorder;
         videoRecorder = null;
         try
@@ -884,6 +1091,7 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
             if (recorder != null)
             {
                 string path = await recorder.FinishWriting();
+                videoStatus = File.Exists(path) && new FileInfo(path).Length > 0 ? "saved" : "missing";
                 File.AppendAllText(logPath, "Video saved: " + path + "\n");
                 try
                 {
@@ -906,10 +1114,23 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         }
         catch (Exception e)
         {
-            File.AppendAllText(logPath, "Video finalization failed: " + e + "\n");
+            videoStatus = "failed";
+            videoError = e.Message;
+            recordingError = "video finalization failed: " + e.Message;
+            Debug.LogError("EgoCapture video finalization: " + e);
         }
         finally
         {
+            try
+            {
+                FinishWristCalibrationVideo(data, reason, endMono - startMono, videoStatus == "saved");
+                data?.Event("recording_stopped", endMono, reason);
+                data?.Complete(reason, endMono, endUtc, poseFrames, videoFrames,
+                    selectedLeftWristTrackerId, selectedRightWristTrackerId,
+                    leftFusedFrames, fusedFrames, videoStatus, videoError);
+            }
+            catch (Exception e) { Debug.LogError("EgoCapture metadata finalization: " + e); }
+            finally { data?.Dispose(); }
             if (paused || disposed) RestoreAutoSleep();
             finalizing = false;
             savedUntil = Time.realtimeSinceStartup + 5f;
@@ -935,7 +1156,7 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         if (isPaused)
         {
             cameraGeneration++;
-            if (recording) StopRecording();
+            if (recording) StopRecording("application_paused");
             else RestoreAutoSleep();
             // PICO's XR runtime pauses the RGB camera with the XR session.
             // Keep a working capture session alive here and check it on resume;
@@ -996,7 +1217,7 @@ public sealed class EgoCaptureRecorder : MonoBehaviour
         Screen.sleepTimeout = previousSleepTimeout;
         PXR_MotionTracking.RequestMotionTrackerCompleteAction -= OnTrackersReady;
         PXR_MotionTracking.MotionTrackerConnectionAction -= OnTrackerConnection;
-        StopRecording();
+        StopRecording("application_destroyed");
         CloseCamera();
     }
 }

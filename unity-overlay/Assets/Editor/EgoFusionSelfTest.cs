@@ -42,7 +42,8 @@ public static class EgoFusionSelfTest
         for (int i = 140; i < 210; i++)
         {
             Pose opticalWrist = new Pose(previousTracker.position +
-                new Vector3((i - 140) * 0.0005f, 0, 0), Quaternion.identity);
+                previousTracker.rotation * mountOffset +
+                new Vector3((i - 140) * 0.003f, 0, 0), Quaternion.identity);
             result = fusion.Process(i / 90.0, true, previousTracker, true,
                                     JointsFromWrist(opticalWrist), AllValid());
             if (result.source == "pico_tracker_stale") fellBack = true;
@@ -62,6 +63,7 @@ public static class EgoFusionSelfTest
         Require(wristOnly, "hand dropout did not preserve tracker wrist");
         Require(result.joints[2].position == Vector3.zero,
                 "unobserved finger should remain a placeholder");
+        CheckStationaryHand();
         CheckFixedMount();
         CheckTrackerPairing();
         CheckBilateralPairing();
@@ -180,7 +182,7 @@ public static class EgoFusionSelfTest
         bool leftFallback = false;
         for (int i = 200; i < 265; i++)
         {
-            Pose lw = new Pose(lastLeftTracker.position + Vector3.right * ((i - 200) * 0.001f), Quaternion.identity);
+            Pose lw = new Pose(lastLeftTracker.position + lastLeftTracker.rotation * leftOffset + Vector3.right * ((i - 200) * 0.004f), Quaternion.identity);
             Pose rt = new Pose(new Vector3(0.3f + i * 0.0003f, 1, 0.2f), Quaternion.identity);
             var l = leftFusion.Process(i / 90.0, true, lastLeftTracker, true, JointsFromWrist(lw), AllValid());
             var r = rightFusion.Process(i / 90.0, true, rt, true, JointsFromWrist(rt), AllValid());
@@ -236,9 +238,10 @@ public static class EgoFusionSelfTest
         trackers[2] = new Pose(wrist + Vector3.up * 0.05f, Quaternion.identity);
         for (int i = 0; i < 60; i++)
             Require(pairing.Process(i / 90.0, false, wrist, trackers) == 0, "paired without optical wrist");
-        // Its position has been held long enough to be rejected when the hand returns.
+        // A stationary Tracker remains eligible when the corresponding hand appears later.
         for (int i = 60; i < 110; i++)
-            Require(pairing.Process(i / 90.0, true, wrist, trackers) == 0, "paired a long-held API pose");
+            pairing.Process(i / 90.0, true, wrist, trackers);
+        Require(pairing.SelectedId == 2, "stationary tracker could not pair after delayed hand visibility");
         pairing.Reset();
         for (int i = 0; i < 50; i++)
         {
@@ -247,6 +250,44 @@ public static class EgoFusionSelfTest
         }
         Require(pairing.SelectedId == 2, "valid single nearby tracker was not paired");
         Debug.Log("EGO_TRACKER_PAIRING_SELF_TEST_PASS");
+    }
+
+    private static void CheckStationaryHand()
+    {
+        foreach (bool stationaryLeft in new[] { true, false })
+        {
+            var stationary = new EgoWristFusion(); var moving = new EgoWristFusion();
+            Pose tracker = new Pose(new Vector3(stationaryLeft ? -0.3f : 0.3f, 1, 0.2f), Quaternion.identity);
+            Vector3 offset = new Vector3(0.01f, 0.04f, -0.02f);
+            EgoWristFusion.Result result = default;
+            for (int i = 0; i < 720; i++)
+            {
+                Pose raw = new Pose(tracker.position + offset + new Vector3(Mathf.Sin(i * 0.1f) * 0.01f,
+                    Mathf.Cos(i * 0.2f) * 0.01f, 0), Quaternion.Euler(0,Mathf.Sin(i * 0.1f) * 3,0));
+                if (i == 300) raw.position += Vector3.right * 0.25f; // one optical outlier
+                result = stationary.Process(i / 90.0, true, tracker, true, JointsFromWrist(raw), AllValid());
+                Pose other = new Pose(new Vector3(0.5f + i * 0.0005f,1,0.2f), Quaternion.Euler(0,i * 0.1f,0));
+                var otherResult = moving.Process(i / 90.0, true, other, true, JointsFromWrist(other), AllValid());
+                if (i >= 100)
+                    Require(result.source == "tracker_root_pico_fingers" && otherResult.source == "tracker_root_pico_fingers",
+                        "one moving hand disabled the stationary hand or stationary pose rejected");
+            }
+            Pose frozenWrist = result.joints[1];
+            result = stationary.Process(8.01, true, tracker, false, EmptyJoints(), new bool[26]);
+            Require(result.source == "tracker_wrist_only" && result.jointValid[1] &&
+                Vector3.Distance(result.joints[1].position, frozenWrist.position)<1e-6f,
+                "a calibrated stationary wrist was discarded during hand occlusion");
+        }
+        // A pure rotation moves the wrist offset even when the Tracker centre is fixed.
+        var rotated = new EgoWristFusion();
+        for (int i = 0; i < 720; i++)
+        {
+            Pose tracker = new Pose(new Vector3(0,1,0), Quaternion.Euler(0,i * 0.5f,0));
+            Pose wrist = new Pose(tracker.position + tracker.rotation * new Vector3(0.08f,0.03f,0),tracker.rotation);
+            var result = rotated.Process(i / 90.0,true,tracker,true,JointsFromWrist(wrist),AllValid());
+            if (i>=100) Require(result.source == "tracker_root_pico_fingers", "pure rotation was mistaken for frozen translation");
+        }
+        Debug.Log("EGO_STATIONARY_HAND_SELF_TEST_PASS");
     }
 
     private static void CheckFixedMount()
