@@ -700,15 +700,14 @@
 
         // Own recorded session & auto-stop
         if (dev.recording && dev.session) {
-          if (state.activeTicket && !state.ownedTickets[dev.session]) {
-            state.ownedTickets[dev.session] = { ticket: state.activeTicket, kind: state.countdownKind };
-            state.autoStopSent = false;
-          } else if (!state.ownedTickets[dev.session] && state.countdownKind !== "episode") {
-            state.ownedTickets[dev.session] = { ticket: null, kind: state.countdownKind };
+          const isCalib = dev.recording_kind === "calibration" || state.countdownKind === "calibration";
+          const recKind = isCalib ? "calibration" : "episode";
+          if (!state.ownedTickets[dev.session]) {
+            state.ownedTickets[dev.session] = { ticket: isCalib ? null : state.activeTicket, kind: recKind };
             state.autoStopSent = false;
           }
           state.watchedSession = dev.session;
-          const durTarget = state.countdownKind === "calibration" ? 30 : parseInt($("durSelect").value, 10);
+          const durTarget = isCalib ? 31 : parseInt($("durSelect").value, 10);
           if (durTarget > 0 && dev.seconds >= durTarget && !state.autoStopSent) {
             state.autoStopSent = true;
             apiPost("/api/command", { action: "stop" }).catch(() => {});

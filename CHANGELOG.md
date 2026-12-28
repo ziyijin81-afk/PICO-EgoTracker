@@ -9,6 +9,7 @@
 - `qc_and_archive.py` 改为按 `requested_camera_fps` 自适应校验：30 Hz 模式下要求实际帧率 `28.5–31.5 fps` 且最大帧间隔 `≤ 80 ms`（自动拦截 25 Hz 掉帧混入），同时兼容历史 50/60 Hz 批次。
 - `aligner_v3.py` 新增 30 fps 相机延迟档位（外推初值 `117.50 ms`，实测首条 30 Hz 数据后可微调）与对应质检判定。
 - 同步更新 `adb_bridge.py` / `server.py` 演示模式及前端 `web/index.html`、`web/app.js` 和 `同事使用说明.md`。
+- 修复 `web/app.js` 多标签页并发时未读取设备端 `recording_kind === "calibration"`、误将 30s 腕带标定按 10s 任务提前停止的问题（标定兜底上限调整为 31s）。
 
 ## V2.0 — 2026-12-24
 
