@@ -20,6 +20,7 @@ Pose = Tuple[Vec3, Quat]
 
 OPTICAL_FROM_FLU: Quat = (0.5, -0.5, 0.5, 0.5)
 EPS = 1e-12
+DT_CAM_30FPS_MS = 117.50  # Linear extrapolation from 50/60fps pipeline depth; fine-tune after first 30fps capture
 DT_CAM_50FPS_MS = 73.30
 DT_CAM_60FPS_MS = 62.25
 
@@ -480,9 +481,17 @@ def _repair_episode(task: Tuple[dict, dict]) -> dict:
     med_offset = statistics.median(diffs)
     mono_smooth = [t_cap_rel[i] + med_offset for i in range(len(vf_rows))]
 
-    is_60fps = actual_fps >= 55.0
-    dt_cam_ms = cfg["dt_cam_60fps_ms"] if is_60fps else cfg["dt_cam_50fps_ms"]
-    quality_flag = "warn_frame_drop" if (max_gap_ms > 80.0 or actual_fps < 40.0) else "ok"
+    req_fps = int(meta.get("requested_camera_fps") or 60)
+    if actual_fps >= 55.0:
+        dt_cam_ms = cfg["dt_cam_60fps_ms"]
+    elif actual_fps >= 40.0:
+        dt_cam_ms = cfg["dt_cam_50fps_ms"]
+    else:
+        dt_cam_ms = cfg["dt_cam_30fps_ms"]
+    if req_fps <= 35:
+        quality_flag = "warn_frame_drop" if (max_gap_ms > 80.0 or actual_fps < 28.5 or actual_fps > 31.5) else "ok"
+    else:
+        quality_flag = "warn_frame_drop" if (max_gap_ms > 80.0 or actual_fps < 40.0) else "ok"
 
     dt_hand_ms = cfg["dt_hand_default_ms"]
     hand_lag_source = cfg["hand_lag_source"]
@@ -795,6 +804,7 @@ def run_batch_alignment(
     cfg = {
         "src_root": str(src_root),
         "dst_root": str(dst_root),
+        "dt_cam_30fps_ms": DT_CAM_30FPS_MS,
         "dt_cam_50fps_ms": DT_CAM_50FPS_MS,
         "dt_cam_60fps_ms": DT_CAM_60FPS_MS,
         "dt_hand_default_ms": dt_hand_default,
@@ -835,6 +845,7 @@ def run_batch_alignment(
         "total_episodes": len(repaired_rows),
         "ok_episodes": len(repaired_rows) - len(anomalies),
         "flagged_episodes": anomalies,
+        "dt_cam_30fps_ms": round(DT_CAM_30FPS_MS, 2),
         "dt_cam_50fps_ms": round(DT_CAM_50FPS_MS, 2),
         "dt_cam_60fps_ms": round(DT_CAM_60FPS_MS, 2),
         "dt_hand_default_ms": round(dt_hand_default, 2),

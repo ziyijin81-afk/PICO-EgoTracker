@@ -1,5 +1,15 @@
 # 版本记录
 
+## V2.1 — 2026-12-28
+
+### 固定 30 Hz 采集（APK V1.0 Build 29）
+- `EgoCaptureRecorder.cs` 默认锁定 `30 fps`（`XR_CAMERA_IMAGE_FPS_30_PICO`），避免国内 50 Hz 交流灯光防频闪导致 50/60 fps 混杂，消除下游 30 Hz 重采样误差；版本号升至 Build 29（`EgoMacBridge.BuildCode = 29`）。
+
+### 电脑端适配（`PICO-Capture-Studio/`）
+- `qc_and_archive.py` 改为按 `requested_camera_fps` 自适应校验：30 Hz 模式下要求实际帧率 `28.5–31.5 fps` 且最大帧间隔 `≤ 80 ms`（自动拦截 25 Hz 掉帧混入），同时兼容历史 50/60 Hz 批次。
+- `aligner_v3.py` 新增 30 fps 相机延迟档位（外推初值 `117.50 ms`，实测首条 30 Hz 数据后可微调）与对应质检判定。
+- 同步更新 `adb_bridge.py` / `server.py` 演示模式及前端 `web/index.html`、`web/app.js` 和 `同事使用说明.md`。
+
 ## V2.0 — 2026-12-24
 
 ### 头显端（APK V1.0 Build 27 / `unity-overlay/`）

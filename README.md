@@ -1,14 +1,14 @@
-# PICO EgoTracker V2.0
+# PICO EgoTracker V2.1
 
 基于 PICO 4 Ultra Enterprise 头显与双腕独立 6DoF 体感追踪器（Motion Tracker）的第一视角 RGB、头部 6DoF 与双手 26 关节融合采集系统，配套跨平台电脑端工作台 `PICO-Capture-Studio`。
 
-无需额外腕部相机：标定后的 Tracker 提供稳定的手腕根位姿，PICO 视觉手追（Unity XR Hands）提供相对手指形态，融合重构完整 26 关节手骨架，并同步保存原始与融合两路数据。预编译头显安装包 `PICOEgoTrackerCapture.apk`（Build 27）通过 [GitHub Releases](https://github.com/ziyijin81-afk/PICO-EgoTracker/releases) 分发。
+无需额外腕部相机：标定后的 Tracker 提供稳定的手腕根位姿，PICO 视觉手追（Unity XR Hands）提供相对手指形态，融合重构完整 26 关节手骨架，并同步保存原始与融合两路数据。预编译头显安装包 `PICOEgoTrackerCapture.apk`（Build 29，固定 30 Hz）通过 [GitHub Releases](https://github.com/ziyijin81-afk/PICO-EgoTracker/releases) 分发。
 
 ## 核心特性
 
 - **一次性 30 秒腕带标定**：左右手 Tracker 自动配对并锁定身份，估计并锁定安装外参（平移 + 旋转），后续批量录制直接复用，支持单手运动 / 另一手静止。
 - **跨平台本地 Web 工作台（`PICO-Capture-Studio/`）**：纯 Python 3 标准库 + ADB，零第三方依赖，通用支持 macOS / Windows / Linux 与任意 PICO 4 Ultra 头显，支持一键装 APK、实时预览画面/骨架/Tracker 状态。
-- **批量采集与实时自动质检**：可配置任务模板、手别、配额与录制时长，带语音提示与快捷键（`R` 重录、`空格` 暂停）；每条录制完成自动拉取并执行时长、相机掉帧（`< 40 fps` 或最大帧间隔 `> 80 ms`）、26 关节覆盖率、EEF 朝向与 Tracker 融合质检。
+- **批量采集与实时自动质检**：可配置任务模板、手别、配额与录制时长，带语音提示与快捷键（`R` 重录、`空格` 暂停）；每条录制完成自动拉取并执行时长、相机帧率/掉帧（30 Hz 模式要求 `28.5–31.5 fps` 且最大帧间隔 `≤ 80 ms`，兼容历史 50/60 Hz 批次）、26 关节覆盖率、EEF 朝向与 Tracker 融合质检。
 - **离线一键时间对齐（`aligner_v3.py`）**：先执行 0 偏移刚体数学自检，再扫描全批平稳运动段取手部延迟中位数，补偿相机曝光延迟与视觉手追算法延迟，非破坏生成 `<批次名>_时间对齐修复版`。
 - **多坐标系导出**：保留 Unity 原始坐标数据，同时在 `ros/` 导出 ROS 右手 FLU 系及相机光学系（`pico_eef/1.1`）。
 

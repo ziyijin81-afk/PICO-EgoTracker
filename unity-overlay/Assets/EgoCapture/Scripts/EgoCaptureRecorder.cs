@@ -367,8 +367,10 @@ public sealed partial class EgoCaptureRecorder : MonoBehaviour
                 cameraWidth = best.width;
                 cameraHeight = best.height;
             }
+            cameraFps = 30;
             if (PXR_CameraImage.GetCameraImageFpsCapability(LeftCamera, out var rates)
                 == PxrResult.SUCCESS && rates != null &&
+                Array.IndexOf(rates, XrCameraImageFpsPICO.XR_CAMERA_IMAGE_FPS_30_PICO) < 0 &&
                 Array.IndexOf(rates, XrCameraImageFpsPICO.XR_CAMERA_IMAGE_FPS_60_PICO) >= 0)
                 cameraFps = 60;
 

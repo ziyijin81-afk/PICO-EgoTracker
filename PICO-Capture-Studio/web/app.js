@@ -1097,7 +1097,7 @@
           : "";
         $("alignSummaryArea").innerHTML = `
           <div class="detail-item"><strong>已对齐总条数</strong><br/><span class="mono">${s.total_episodes} 条 (正常 ${s.ok_episodes})</span></div>
-          <div class="detail-item"><strong>相机固定延迟</strong><br/><span class="mono">50fps ${s.dt_cam_50fps_ms} ms / 60fps ${s.dt_cam_60fps_ms} ms</span></div>
+          <div class="detail-item"><strong>相机固定延迟</strong><br/><span class="mono">${s.dt_cam_30fps_ms ? `30fps ${s.dt_cam_30fps_ms} ms / ` : ""}50fps ${s.dt_cam_50fps_ms} ms / 60fps ${s.dt_cam_60fps_ms} ms</span></div>
           <div class="detail-item"><strong>手部批次中位</strong><br/><span class="mono">${s.dt_hand_default_ms} ms (n=${s.dt_hand_batch_n})</span></div>
           <div class="detail-item"><strong>0 偏移自检误差</strong><br/><span class="mono">${(s.zero_shift_self_test?.max_pos_err_m || 0).toExponential(2)} m</span></div>
           ${batchCard}

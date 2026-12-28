@@ -225,11 +225,23 @@ def build_capture_config(ticket: dict, operator_name: str = "", note: str = "") 
     }
 
 
-def inspect_video_frames(ep_dir: Path) -> Dict[str, float]:
+def inspect_video_frames(ep_dir: Path, requested_fps: Optional[int] = None) -> Dict[str, object]:
     """Read video_frames.txt hardware capture timestamps to detect frame drops & jitter."""
+    if requested_fps is None:
+        meta_path = ep_dir / "metadata.json"
+        if meta_path.is_file():
+            try:
+                requested_fps = int(json.loads(meta_path.read_text(encoding="utf-8")).get("requested_camera_fps") or 60)
+            except Exception:
+                requested_fps = 60
+        else:
+            requested_fps = 60
+    req_fps = int(requested_fps)
+
     vf_path = ep_dir / "video_frames.txt"
     if not vf_path.is_file():
         return {
+            "requested_camera_fps": req_fps,
             "video_frames_rows": 0,
             "actual_fps": 0.0,
             "median_dt_ms": 0.0,
@@ -252,6 +264,7 @@ def inspect_video_frames(ep_dir: Path) -> Dict[str, float]:
 
     if len(cap_ns) < 2:
         return {
+            "requested_camera_fps": req_fps,
             "video_frames_rows": len(cap_ns),
             "actual_fps": 0.0,
             "median_dt_ms": 0.0,
@@ -269,8 +282,12 @@ def inspect_video_frames(ep_dir: Path) -> Dict[str, float]:
     rel_cap = [(c - cap_ns[0]) * 1e-9 for c in cap_ns]
     diffs = [mono[i] - rel_cap[i] for i in range(len(cap_ns))]
     jitter_pp_ms = (max(diffs) - min(diffs)) * 1000.0
-    warn = (max_gap_ms > 80.0) or (actual_fps < 40.0)
+    if req_fps <= 35:
+        warn = (max_gap_ms > 80.0) or (actual_fps < 28.5) or (actual_fps > 31.5)
+    else:
+        warn = (max_gap_ms > 80.0) or (actual_fps < 40.0)
     return {
+        "requested_camera_fps": req_fps,
         "video_frames_rows": len(cap_ns),
         "actual_fps": round(actual_fps, 2),
         "median_dt_ms": round(med_dt_ms, 2),
@@ -322,11 +339,12 @@ def run_episode_qc(
         reasons.append("缺少有效视频 internal.mp4")
 
     # Camera frame-drop & jitter QC
-    vf_stats = inspect_video_frames(ep_dir)
+    req_fps = int(meta.get("requested_camera_fps") or 60)
+    vf_stats = inspect_video_frames(ep_dir, requested_fps=req_fps)
     metrics.update(vf_stats)
     if require_frame_drop_qc and vf_stats["frame_drop_warning"]:
         reasons.append(
-            f"相机存在掉帧/卡顿（实际 {vf_stats['actual_fps']:.1f} fps，最大帧间隔 {vf_stats['max_frame_gap_ms']:.0f} ms）"
+            f"相机帧率/掉帧异常（目标 {req_fps} fps，实际 {vf_stats['actual_fps']:.1f} fps，最大帧间隔 {vf_stats['max_frame_gap_ms']:.0f} ms）"
         )
 
     hands_to_check = ["left", "right"] if target_hand == "both" else [target_hand]

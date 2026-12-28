@@ -488,14 +488,14 @@ class DemoSimulator:
         return {
             "protocol": "pico_mac/1.0",
             "coordinate_frame": "pico_tracking_flu",
-            "build_code": 28,
+            "build_code": 29,
             "keep_awake_enterprise": False,
             "proximity_sensor_off": False,
             "battery_percent": 86,
             "battery_temp_c": 34.2,
             "is_charging": True,
             "state": "recording" if self.recording else "ready",
-            "camera": "XR_CAMERA_ID_RGB_LEFT_PICO (Demo 60Hz)",
+            "camera": "XR_CAMERA_ID_RGB_LEFT_PICO (Demo 30Hz)",
             "session": self.session,
             "error": "",
             "last_command_id": self.last_cmd_id,
@@ -511,7 +511,7 @@ class DemoSimulator:
             "seconds": round(sec, 2),
             "timestamp_ms": int(time.time() * 1000),
             "pose_frames": int(sec * 90) if self.recording else 0,
-            "video_frames": int(sec * 60) if self.recording else 0,
+            "video_frames": int(sec * 30) if self.recording else 0,
             "left": left,
             "right": right,
             "trackers": [
@@ -533,7 +533,7 @@ class DemoSimulator:
         rec_badge = (
             '<circle cx="44" cy="40" r="8" fill="#ef4444"/><text x="60" y="45" fill="#fecaca" font-size="15" font-family="monospace">REC DEMO</text>'
             if self.recording
-            else '<circle cx="44" cy="40" r="7" fill="#10b981"/><text x="60" y="45" fill="#a7f3d0" font-size="15" font-family="monospace">PREVIEW DEMO · 60 FPS</text>'
+            else '<circle cx="44" cy="40" r="7" fill="#10b981"/><text x="60" y="45" fill="#a7f3d0" font-size="15" font-family="monospace">PREVIEW DEMO · 30 FPS</text>'
         )
         svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480">
 <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e293b"/></linearGradient></defs>

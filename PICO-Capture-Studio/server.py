@@ -126,7 +126,7 @@ def _run_export_job(session_name: str, kind: str, ticket: Optional[dict], expect
                     "accepted": True,
                     "quality_flag": "ok",
                     "reasons": [],
-                    "metrics": {"actual_fps": 60.0, "max_frame_gap_ms": 16.7, "full_hand_valid_frames": 600, "active_window_valid_ratio": 1.0, "tracker_full_fusion_frames": 600},
+                    "metrics": {"actual_fps": 30.0, "max_frame_gap_ms": 33.3, "full_hand_valid_frames": 300, "active_window_valid_ratio": 1.0, "tracker_full_fusion_frames": 300},
                     "message": msg,
                 }
             return

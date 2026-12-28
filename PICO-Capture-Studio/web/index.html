@@ -272,7 +272,7 @@
           <h2>一键时间对齐（零单条过拟合 · 非破坏输出）</h2>
           <p class="align-desc">
             保持原始录制目录只读不动，自动输出 <code>&lt;批次名&gt;_时间对齐修复版</code>：
-            使用硬件 <code>camera_capture_time_raw</code> 去抖并扣除固定管线延时（50fps 扣 73.30 ms / 60fps 扣 62.25 ms）锚定物理曝光时刻 <code>t_exp</code>；
+            使用硬件 <code>camera_capture_time_raw</code> 去抖并扣除固定管线延时（30fps 扣 117.50 ms / 50fps 扣 73.30 ms / 60fps 扣 62.25 ms）锚定物理曝光时刻 <code>t_exp</code>；
             自动按当前批次全部有效数据的干净段（剔除最差 20% 遮挡帧）XY 有向速度中位数统一前移 PICO 26 关节并刚体重融合至实时 Tracker 手腕，生成 1:1 对齐的 <code>aligned_video_sync.csv</code>。
           </p>
         </div>

@@ -117,7 +117,7 @@ public sealed class EgoMacHttpServer : IDisposable
 
 public sealed class EgoMacBridge : MonoBehaviour
 {
-    public const int BuildCode = 28;
+    public const int BuildCode = 29;
     private EgoMacHttpServer server;
     private EgoCaptureRecorder recorder;
     private double nextPose, nextImage;
